@@ -13,8 +13,10 @@ void NaiveBayes::train(const std::vector<std::pair<std::string, std::vector<std:
     std::unordered_set<std::string> vocab;
     int totalDocs = (int)data.size();
 
+    std::vector<std::vector<std::string>> corpus;
     for (auto& [cat, tokens] : data) {
         classDocCount[cat]++;
+        corpus.push_back(tokens);
         for (auto& w : tokens) {
             wordCount[cat][w]++;
             classTotalWords_[cat]++;
@@ -40,6 +42,10 @@ void NaiveBayes::train(const std::vector<std::pair<std::string, std::vector<std:
             condLog_[cat][w] = std::log((double)(count + 1) / (total + vocabSize_));
         }
     }
+
+    // 训练 TF-IDF 模型
+    tfidf_.fit(corpus);
+
     trained_ = true;
 }
 
@@ -69,6 +75,63 @@ ClassificationResult NaiveBayes::predict(const std::vector<std::string>& tokens)
     }
 
     // log-sum-exp 转概率
+    double maxScore = -1e300;
+    for (auto& [cat, s] : scores)
+        if (s > maxScore) maxScore = s;
+
+    double sumExp = 0;
+    for (auto& [cat, s] : scores)
+        sumExp += std::exp(s - maxScore);
+
+    double logSumExp = maxScore + std::log(sumExp);
+    for (auto& [cat, s] : scores)
+        result.probabilities[cat] = std::exp(s - logSumExp);
+
+    double maxProb = -1;
+    for (auto& [cat, p] : result.probabilities) {
+        if (p > maxProb) {
+            maxProb = p;
+            result.predicted = cat;
+        }
+    }
+    return result;
+}
+
+ClassificationResult NaiveBayes::predictWithTfidf(const std::vector<std::string>& tokens) const {
+    ClassificationResult result;
+    if (!trained_ || tokens.empty()) {
+        if (!categories_.empty()) result.predicted = categories_[0];
+        return result;
+    }
+
+    std::unordered_map<std::string, int> tfCounts;
+    for (const auto& w : tokens) {
+        tfCounts[w]++;
+    }
+
+    std::map<std::string, double> scores;
+    for (auto& cat : categories_) {
+        double score = priorLog_.at(cat);
+        int total = classTotalWords_.at(cat);
+        double defaultLog = std::log(1.0 / (total + vocabSize_));
+        for (const auto& [w, count] : tfCounts) {
+            double idfVal = tfidf_.idf(w);
+            double tfVal = (double)count / tokens.size();
+            double tfidfVal = tfVal * idfVal;
+            
+            auto catIt = condLog_.find(cat);
+            double condLogVal = defaultLog;
+            if (catIt != condLog_.end()) {
+                auto wIt = catIt->second.find(w);
+                if (wIt != catIt->second.end()) {
+                    condLogVal = wIt->second;
+                }
+            }
+            score += tfidfVal * condLogVal;
+        }
+        scores[cat] = score;
+    }
+
     double maxScore = -1e300;
     for (auto& [cat, s] : scores)
         if (s > maxScore) maxScore = s;

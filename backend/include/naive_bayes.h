@@ -3,6 +3,7 @@
 #include <vector>
 #include <unordered_map>
 #include <map>
+#include "tfidf.h"
 
 struct ClassificationResult {
     std::string predicted;
@@ -13,6 +14,7 @@ class NaiveBayes {
 public:
     void train(const std::vector<std::pair<std::string, std::vector<std::string>>>& data);
     ClassificationResult predict(const std::vector<std::string>& tokens) const;
+    ClassificationResult predictWithTfidf(const std::vector<std::string>& tokens) const;
     std::string getReport(const std::string& text, const std::vector<std::string>& tokens,
                           const ClassificationResult& result) const;
     const std::vector<std::string>& getCategories() const { return categories_; }
@@ -21,6 +23,9 @@ public:
     // 模型持久化
     void saveModel(const std::string& path) const;
     bool loadModel(const std::string& path);
+
+    // TF-IDF 相关
+    const Tfidf& getTfidf() const { return tfidf_; }
 
 private:
     bool trained_ = false;
@@ -31,4 +36,6 @@ private:
     int vocabSize_ = 0;
     // 每个类别的总词数
     std::unordered_map<std::string, int> classTotalWords_;
+    // TF-IDF 计算器
+    Tfidf tfidf_;
 };
