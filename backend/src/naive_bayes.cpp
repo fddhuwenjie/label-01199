@@ -91,6 +91,68 @@ ClassificationResult NaiveBayes::predict(const std::vector<std::string>& tokens)
     return result;
 }
 
+ClassificationResult NaiveBayes::predictWithTfidf(const std::vector<std::string>& tokens, const TfIdf& tfidf) const {
+    ClassificationResult result;
+    if (!trained_ || tokens.empty()) {
+        if (!categories_.empty()) result.predicted = categories_[0];
+        return result;
+    }
+
+    // 计算 TF-IDF 权重
+    auto weights = tfidf.computeWeights(tokens);
+
+    std::map<std::string, double> scores;
+    for (auto& cat : categories_) {
+        double score = priorLog_.at(cat);
+        int total = classTotalWords_.at(cat);
+        double defaultLog = std::log(1.0 / (total + vocabSize_));
+        
+        for (auto& w : tokens) {
+            auto catIt = condLog_.find(cat);
+            if (catIt != condLog_.end()) {
+                auto wIt = catIt->second.find(w);
+                double logProb;
+                if (wIt != catIt->second.end())
+                    logProb = wIt->second;
+                else
+                    logProb = defaultLog;
+                
+                // 使用 TF-IDF 权重加权
+                auto weightIt = weights.find(w);
+                if (weightIt != weights.end()) {
+                    score += weightIt->second * logProb;
+                } else {
+                    // 如果权重未找到（理论上不应该发生），直接使用词频
+                    score += logProb;
+                }
+            }
+        }
+        scores[cat] = score;
+    }
+
+    // log-sum-exp 转概率
+    double maxScore = -1e300;
+    for (auto& [cat, s] : scores)
+        if (s > maxScore) maxScore = s;
+
+    double sumExp = 0;
+    for (auto& [cat, s] : scores)
+        sumExp += std::exp(s - maxScore);
+
+    double logSumExp = maxScore + std::log(sumExp);
+    for (auto& [cat, s] : scores)
+        result.probabilities[cat] = std::exp(s - logSumExp);
+
+    double maxProb = -1;
+    for (auto& [cat, p] : result.probabilities) {
+        if (p > maxProb) {
+            maxProb = p;
+            result.predicted = cat;
+        }
+    }
+    return result;
+}
+
 std::string NaiveBayes::getReport(const std::string& text, const std::vector<std::string>& tokens,
                                    const ClassificationResult& result) const {
     std::ostringstream oss;

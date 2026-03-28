@@ -47,7 +47,58 @@ static std::string extractTextField(const std::string& body) {
     return result;
 }
 
-void startServer(NaiveBayes& model, Tokenizer& tokenizer, int port) {
+// 从JSON字符串中提取 "texts" 字段数组值
+static std::vector<std::string> extractTextsField(const std::string& body) {
+    std::vector<std::string> texts;
+    auto pos = body.find("\"texts\"");
+    if (pos == std::string::npos) return texts;
+    
+    pos = body.find('[', pos);
+    if (pos == std::string::npos) return texts;
+    pos++; // skip [
+    
+    while (pos < body.size()) {
+        // 跳过空格和逗号
+        while (pos < body.size() && (body[pos] == ' ' || body[pos] == '\t' || body[pos] == '\n' || body[pos] == ',')) {
+            pos++;
+        }
+        
+        if (pos >= body.size() || body[pos] == ']') {
+            break;
+        }
+        
+        if (body[pos] == '"') {
+            pos++; // skip "
+            std::string text;
+            while (pos < body.size() && body[pos] != '"') {
+                if (body[pos] == '\\' && pos + 1 < body.size()) {
+                    pos++;
+                    switch (body[pos]) {
+                        case 'n': text += '\n'; break;
+                        case 't': text += '\t'; break;
+                        case '"': text += '"'; break;
+                        case '\\': text += '\\'; break;
+                        default: text += body[pos];
+                    }
+                } else {
+                    text += body[pos];
+                }
+                pos++;
+            }
+            texts.push_back(text);
+            pos++; // skip closing "
+        } else {
+            // 不是字符串，跳过
+            while (pos < body.size() && body[pos] != ',' && body[pos] != ']') {
+                pos++;
+            }
+        }
+    }
+    
+    return texts;
+}
+
+void startServer(NaiveBayes& model, TfIdf& tfidf, Tokenizer& tokenizer, int port) {
     httplib::Server svr;
 
     // CORS
@@ -108,6 +159,27 @@ void startServer(NaiveBayes& model, Tokenizer& tokenizer, int port) {
       "description": "对输入文本进行分词，返回分词结果",
       "request": { "Content-Type": "application/json", "body": { "text": "要分词的文本内容" } },
       "response": { "tokens": ["词1", "词2"], "count": 2 }
+    },
+    {
+      "method": "POST",
+      "path": "/api/classify-batch",
+      "description": "批量对输入文本进行分类，使用 TF-IDF 加权算法，返回每条文本的分类结果和处理耗时",
+      "request": { "Content-Type": "application/json", "body": { "texts": ["要分类的文本1", "要分类的文本2"] } },
+      "response": {
+        "processing_time_ms": 15,
+        "results": [
+          {
+            "predicted": "体育",
+            "probabilities": { "体育": 0.999, "科技": 0.0003, "娱乐": 0.0002, "财经": 0.0003, "教育": 0.0002 },
+            "tokens": ["分词1", "分词2"]
+          },
+          {
+            "predicted": "科技",
+            "probabilities": { "体育": 0.0001, "科技": 0.9995, "娱乐": 0.0002, "财经": 0.0001, "教育": 0.0001 },
+            "tokens": ["分词1", "分词2"]
+          }
+        ]
+      }
     }
   ],
   "examples": {
@@ -139,6 +211,8 @@ void startServer(NaiveBayes& model, Tokenizer& tokenizer, int port) {
 
     // 文本分类
     svr.Post("/api/classify", [&](const httplib::Request& req, httplib::Response& res) {
+        auto startTime = std::chrono::high_resolution_clock::now();
+        
         std::string text = extractTextField(req.body);
         if (text.empty()) {
             res.status = 400;
@@ -155,8 +229,13 @@ void startServer(NaiveBayes& model, Tokenizer& tokenizer, int port) {
         auto result = model.predict(tokens);
         std::string report = model.getReport(text, tokens, result);
 
+        auto endTime = std::chrono::high_resolution_clock::now();
+        auto duration = std::chrono::duration_cast<std::chrono::milliseconds>(endTime - startTime);
+        long long processingTime = duration.count();
+
         std::ostringstream oss;
-        oss << "{\"predicted\":\"" << jsonEscape(result.predicted) << "\",";
+        oss << "{\"processing_time_ms\":" << processingTime << ",";
+        oss << "\"predicted\":\"" << jsonEscape(result.predicted) << "\",";
         oss << "\"probabilities\":{";
         bool first = true;
         for (auto& [cat, prob] : result.probabilities) {
@@ -190,6 +269,68 @@ void startServer(NaiveBayes& model, Tokenizer& tokenizer, int port) {
         }
         oss << "],\"count\":" << tokens.size() << "}";
         res.set_content(oss.str(), "application/json");
+    });
+
+    // 批量文本分类
+    svr.Post("/api/classify-batch", [&](const httplib::Request& req, httplib::Response& res) {
+        auto startTime = std::chrono::high_resolution_clock::now();
+        
+        auto texts = extractTextsField(req.body);
+        if (texts.empty()) {
+            res.status = 400;
+            res.set_content("{\"error\":\"请提供texts字段且不能为空数组\"}", "application/json");
+            return;
+        }
+        if (!model.isTrained()) {
+            res.status = 500;
+            res.set_content("{\"error\":\"模型未训练\"}", "application/json");
+            return;
+        }
+
+        std::ostringstream oss;
+        oss << "{\"processing_time_ms\":";
+        
+        // 处理每条文本
+        bool first = true;
+        oss << ",\"results\":[";
+        for (const auto& text : texts) {
+            if (!first) oss << ",";
+            first = false;
+            
+            auto tokens = tokenizer.tokenize(text);
+            auto result = model.predictWithTfidf(tokens, tfidf);
+            
+            oss << "{";
+            oss << "\"predicted\":\"" << jsonEscape(result.predicted) << "\",";
+            oss << "\"probabilities\":{";
+            bool probFirst = true;
+            for (auto& [cat, prob] : result.probabilities) {
+                if (!probFirst) oss << ",";
+                oss << "\"" << jsonEscape(cat) << "\":" << prob;
+                probFirst = false;
+            }
+            oss << "},\"tokens\":[";
+            for (size_t i = 0; i < tokens.size(); i++) {
+                if (i > 0) oss << ",";
+                oss << "\"" << jsonEscape(tokens[i]) << "\"";
+            }
+            oss << "]}";
+        }
+        oss << "]}";
+        
+        // 计算处理时间
+        auto endTime = std::chrono::high_resolution_clock::now();
+        auto duration = std::chrono::duration_cast<std::chrono::milliseconds>(endTime - startTime);
+        long long processingTime = duration.count();
+        
+        // 替换处理时间
+        std::string content = oss.str();
+        size_t pos = content.find("\"processing_time_ms\":");
+        if (pos != std::string::npos) {
+            content.replace(pos + 20, 0, std::to_string(processingTime));
+        }
+        
+        res.set_content(content, "application/json");
     });
 
     std::cout << "Server started on port " << port << std::endl;

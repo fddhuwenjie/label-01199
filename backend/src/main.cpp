@@ -1,6 +1,7 @@
 #include "tokenizer.h"
 #include "naive_bayes.h"
 #include "api_server.h"
+#include "tfidf.h"
 #include <iostream>
 #include <vector>
 #include <string>
@@ -134,27 +135,37 @@ int main() {
     }
 
     NaiveBayes model;
+    TfIdf tfidf;
 
     // 尝试加载已保存的模型
     std::string modelPath = "/app/data/model.dat";
-    if (model.loadModel(modelPath)) {
-        std::cout << "已加载预训练模型" << std::endl;
+    std::string tfidfPath = "/app/data/tfidf.dat";
+    
+    if (model.loadModel(modelPath) && tfidf.loadModel(tfidfPath)) {
+        std::cout << "已加载预训练模型和 TF-IDF 模型" << std::endl;
     } else {
         // 使用内置数据训练
         std::cout << "开始训练模型..." << std::endl;
         auto rawData = getTrainingData();
         std::vector<std::pair<std::string, std::vector<std::string>>> trainData;
+        std::vector<std::vector<std::string>> corpus;
+        
         for (auto& [cat, text] : rawData) {
             auto tokens = tokenizer.tokenize(text);
             trainData.push_back({cat, tokens});
+            corpus.push_back(tokens);
         }
+        
         model.train(trainData);
+        tfidf.train(corpus);
+        
         std::cout << "训练完成！类别数: " << model.getCategories().size()
                   << "，训练样本数: " << rawData.size() << std::endl;
 
         // 保存模型
         model.saveModel(modelPath);
-        std::cout << "模型已保存" << std::endl;
+        tfidf.saveModel(tfidfPath);
+        std::cout << "模型和 TF-IDF 模型已保存" << std::endl;
     }
 
     // 打印支持的类别
@@ -169,7 +180,7 @@ int main() {
     if (portEnv) port = std::atoi(portEnv);
 
     std::cout << "启动HTTP服务，端口: " << port << std::endl;
-    startServer(model, tokenizer, port);
+    startServer(model, tfidf, tokenizer, port);
 
     return 0;
 }

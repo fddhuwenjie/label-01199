@@ -3,6 +3,7 @@
 #include <vector>
 #include <unordered_map>
 #include <map>
+#include "tfidf.h"
 
 struct ClassificationResult {
     std::string predicted;
@@ -13,6 +14,7 @@ class NaiveBayes {
 public:
     void train(const std::vector<std::pair<std::string, std::vector<std::string>>>& data);
     ClassificationResult predict(const std::vector<std::string>& tokens) const;
+    ClassificationResult predictWithTfidf(const std::vector<std::string>& tokens, const TfIdf& tfidf) const;
     std::string getReport(const std::string& text, const std::vector<std::string>& tokens,
                           const ClassificationResult& result) const;
     const std::vector<std::string>& getCategories() const { return categories_; }
